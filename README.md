@@ -11,14 +11,30 @@ A live classroom tournament for **CIS 2101 Trees & Graphs**. Teams join from the
 | Page | Who | What |
 |---|---|---|
 | `/` | Everyone | Enter the game code |
-| `/join` | Students | Type a name, pick or create a team |
+| `/join` | Students | Practice games: type a name. Official games: sign in with the school Google account. Then pick or create a team |
 | `/play` | Students | Team answer pad: the question, timer, answer boxes, wager buttons (R3), power-up cards, and the result after reveal |
 | `/team` | Students | Team dashboard: score, rank, points by round, members, score history |
 | `/board/CODE` | Projector | Live leaderboard, current question, timer, join QR code, confetti on lead changes |
-| `/admin` | Teacher | Classes and games |
+| `/admin` | Teachers | Sign in with Google; your own classes and games (the admin sees everyone's) |
+| `/admin/users` | Admin | Approve accounts from other domains, change roles, switch accounts on or off |
 | `/admin/session/ID` | Teacher | Game control, R4/R5 encoding, teams, power-ups and manual points |
 | `/admin/reports/CLASS_ID` | Teacher | Percent correct per question and final standings, with CSV export |
-| `/admin/items` | Teacher | Edit the question bank (prompts, answer keys, points, timers) |
+| `/admin/items` | Teachers | The shared question bank. Only the admin can edit it |
+
+## Accounts and roles
+
+Teachers and students sign in with Google. The first sign-in sets the role from the email:
+
+| Email | Role |
+|---|---|
+| `gran.sabandal@usc.edu.ph` (or the list in `ADMIN_EMAILS`) | **Admin**: everything, including every teacher's classes and the Accounts page |
+| Letters at usc.edu.ph, e.g. `juan.delacruz@usc.edu.ph` | **Faculty**, approved automatically: their own classes, games and reports |
+| Digits at usc.edu.ph, e.g. `14400055@usc.edu.ph` | **Student**, approved automatically: can join official games |
+| Any other domain | **Waiting**: the admin approves them as faculty or student on the Accounts page, or denies them |
+
+Games are **🧪 Practice** (anyone with the code joins with a typed name; the board says scores don't count) or **🔒 Official** (players sign in; reports and the CSV list each player's account). A student who joins an official game again from another phone keeps their team, and the old phone is signed out of the game. Teacher accounts can't join official games as players.
+
+Classes made with the old shared password belong to the admin after the admin's first Google sign-in. The shared password still works as a backup (it acts as the admin) while `ADMIN_PASSWORD` is set; remove the variable to turn it off.
 
 ## Deploy to Vercel (about 15 minutes)
 
@@ -29,11 +45,24 @@ A live classroom tournament for **CIS 2101 Trees & Graphs**. Teams join from the
    ```
 2. **Import into Vercel.** On vercel.com choose **Add New → Project**, pick the repository, and click **Deploy**. The first deploy builds fine, but the site shows a database error until step 3 is done.
 3. **Add the database.** In the Vercel project open **Storage**, click **Create Database**, choose **Supabase**, and connect it to this project (all environments). Vercel adds the database URL and Supabase keys to the project automatically.
-4. **Add your own two secrets** in **Settings → Environment Variables**:
-   - `ADMIN_PASSWORD`: your teacher login password
+4. **Add your own secrets** in **Settings → Environment Variables**:
    - `SESSION_SECRET`: any long random text (32+ characters)
+   - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`: see "Google sign-in" below
+   - `ADMIN_PASSWORD` (optional): a shared backup login that acts as the admin
+   - `ADMIN_EMAILS` (optional): comma-separated admin emails, replacing the built-in `gran.sabandal@usc.edu.ph`
 5. **Redeploy** (Deployments → ⋯ → Redeploy) so the new variables take effect.
 6. **Open `https://your-app.vercel.app/admin`**, log in, and add your 3 classes. The tables and the question bank are created automatically on first use; you don't need to run any SQL.
+
+### Google sign-in
+
+1. In [Google Cloud Console](https://console.cloud.google.com/) create (or pick) a project.
+2. **APIs & Services → OAuth consent screen**: user type **External**, app name "Algorithm Arena", your email as support and developer contact. Scopes: only `openid`, `email`, `profile`. Publish the app (In production); these basic scopes need no Google review.
+3. **APIs & Services → Credentials → Create credentials → OAuth client ID**, type **Web application**:
+   - Authorized JavaScript origins: `https://your-app.vercel.app` (and `http://localhost:3000` for local testing)
+   - Authorized redirect URIs: `https://your-app.vercel.app/api/auth/google/callback` (and `http://localhost:3000/api/auth/google/callback`)
+4. Copy the client ID and secret into Vercel as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, then redeploy.
+
+If the site is served from another address (a custom domain), set `APP_URL` to it and add that address's callback URL in Google too.
 
 ### If the Supabase variables have different names
 
@@ -117,10 +146,12 @@ Requires Node 20+ and a Postgres database.
 
 ```bash
 npm install
-cp .env.example .env.local      # then set DATABASE_URL, ADMIN_PASSWORD, SESSION_SECRET
+cp .env.example .env.local      # then set DATABASE_URL, SESSION_SECRET and the Google keys
 npm run dev                     # http://localhost:3000
-npm test                        # answer-checker and scoring tests
+npm test                        # answer-checker, scoring and role tests
 ```
+
+To try accounts without Google, start the dev server with `DEV_LOGIN=1 npm run dev`: sign-in screens then show a "Local test sign-in" box that signs you in as any email. It only works under `next dev` on localhost, never in a deployed build.
 
 ## Project layout
 
@@ -131,6 +162,9 @@ lib/checkers.ts       answer normalizing and checking
 lib/scoring.ts        points per round, ranks, power-up effects
 lib/hints.ts          Lifeline hints from a team's draft answer
 lib/game.ts           all game logic and database queries
+lib/access.ts         who is signed in, roles, and per-class / per-game permission checks
+lib/roles.ts          email → role rules, sign-in redirect and ID-token checks
+lib/google.ts         Google sign-in (OpenID Connect with PKCE)
 lib/db.ts             Postgres connection + automatic setup
 lib/schema.ts         tables (also in supabase/migrations/001_init.sql)
 lib/seed.ts           the question bank (R1 20, R2 15, R3 20 auto-scored items)
@@ -143,4 +177,6 @@ tests/                unit tests
 
 - Answer keys never leave the server until an item is revealed.
 - Row Level Security is enabled on every table; browsers may only read the `game_state` table (no secrets in it) to receive live updates. All writes go through the app's server.
-- The teacher login is a signed, HTTP-only cookie. Choose a strong `ADMIN_PASSWORD`.
+- Sign-in uses Google's authorization-code flow with PKCE, state and nonce; the app checks the ID token's issuer, audience, expiry and verified email. The session is a signed, HTTP-only cookie holding only the account id; role and status are read from the database on every request, so switching an account off takes effect at once.
+- Every teacher route checks that the class or game belongs to the signed-in teacher (the admin may open all). Other teachers' ids answer "not found".
+- If you keep the shared `ADMIN_PASSWORD` backup, choose a strong one.

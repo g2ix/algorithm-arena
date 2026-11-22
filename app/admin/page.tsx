@@ -4,11 +4,11 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/client';
 import { QuestionPicker, SetLoader, type PickItem } from '@/components/QuestionPicker';
-import { AdminShell } from '@/components/AdminShell';
+import { AdminShell, useMe } from '@/components/AdminShell';
 import { Badge, Button, Card, Empty, ErrorNote, Input } from '@/components/ui';
 
-type Cls = { id: string; name: string; school_year: string | null; sessions: number };
-type Sess = { id: string; class_id: string; class_name: string; code: string; title: string; status: string; team_mode: string; teams: number; created_at: string };
+type Cls = { id: string; name: string; school_year: string | null; sessions: number; mine: boolean; owner_name: string | null; owner_email: string | null };
+type Sess = { id: string; class_id: string; class_name: string; code: string; title: string; status: string; team_mode: string; teams: number; created_at: string; practice: boolean; require_signin: boolean };
 
 export default function AdminHome() {
   return (
@@ -19,6 +19,7 @@ export default function AdminHome() {
 }
 
 function Dashboard() {
+  const me = useMe();
   const [classes, setClasses] = useState<Cls[]>([]);
   const [sessions, setSessions] = useState<Sess[]>([]);
   const [err, setErr] = useState('');
@@ -35,14 +36,17 @@ function Dashboard() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-3xl font-black">Classes &amp; games</h1>
-          <p className="text-muted">Create your classes once, then start a new game for each activity run.</p>
+          <p className="text-muted">
+            Create your classes once, then start a new game for each activity run.
+            {me?.user?.role === 'admin' && ' As admin you also see every other teacher’s classes.'}
+          </p>
         </div>
       </div>
       <ErrorNote>{err}</ErrorNote>
 
       <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
         <div className="flex flex-col gap-5">
-          {classes.length === 0 && <Empty>No classes yet. Add your 3 classes on the right.</Empty>}
+          {classes.length === 0 && <Empty>No classes yet. Add your first class on the right.</Empty>}
           {classes.map((c) => (
             <ClassBlock key={c.id} cls={c} sessions={sessions.filter((s) => s.class_id === c.id)} reload={load} />
           ))}
@@ -70,7 +74,9 @@ function ClassBlock({ cls, sessions, reload }: { cls: Cls; sessions: Sess[]; rel
         ) : (
           <div>
             <h2 className="text-xl font-bold">{cls.name}</h2>
-            {cls.school_year && <div className="text-xs text-muted">{cls.school_year}</div>}
+            <div className="text-xs text-muted">
+              {[cls.school_year, !cls.mine && `👤 ${cls.owner_name ?? cls.owner_email ?? 'no owner (made with the shared password)'}`].filter(Boolean).join(' · ')}
+            </div>
           </div>
         )}
         <div className="flex gap-2">
@@ -92,6 +98,8 @@ function ClassBlock({ cls, sessions, reload }: { cls: Cls; sessions: Sess[]; rel
                 <div className="flex items-center gap-2 font-semibold">
                   {s.title}
                   <Badge color={s.status === 'live' ? '#22c55e' : s.status === 'ended' ? '#94a3b8' : '#22d3ee'}>{s.status}</Badge>
+                  {s.require_signin && <Badge color="#a78bfa">🔒 official</Badge>}
+                  {s.practice && <Badge color="#fbbf24">🧪 practice</Badge>}
                 </div>
                 <div className="text-xs text-muted">
                   Code <span className="font-mono text-brand-2">{s.code}</span> · {s.teams} teams · {new Date(s.created_at).toLocaleDateString()}
@@ -140,7 +148,7 @@ function NewSession({ classes, reload }: { classes: Cls[]; reload: () => void })
   const [bank, setBank] = useState<PickItem[] | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [showPicker, setShowPicker] = useState(false);
-  const [practice, setPractice] = useState(false);
+  const [kind, setKind] = useState<'practice' | 'official'>('practice');
   useEffect(() => {
     api<{ id: string; round_id: string; label: string; prompt: string; active: boolean }[]>('/api/admin/items').then((rows) => {
       const list = rows.filter((r) => r.active).map((r) => ({ id: r.id, round: r.round_id, label: r.label, prompt: r.prompt }));
@@ -154,16 +162,25 @@ function NewSession({ classes, reload }: { classes: Cls[]; reload: () => void })
       <form className="flex flex-col gap-3" onSubmit={async (e) => {
         e.preventDefault(); setErr(''); setBusy(true);
         try {
-          const r = await api<{ id: string }>('/api/admin/sessions', { json: { classId, title, teamMode: mode, maxTeamSize: size, teams: mode === 'teacher' ? teams.split('\n') : [], itemIds: bank?.length ? [...picked] : undefined, practice } });
+          const r = await api<{ id: string }>('/api/admin/sessions', { json: { classId, title, teamMode: mode, maxTeamSize: size, teams: mode === 'teacher' ? teams.split('\n') : [], itemIds: bank?.length ? [...picked] : undefined, practice: kind === 'practice', official: kind === 'official' } });
           location.href = `/admin/session/${r.id}`;
         } catch (e2) { setErr((e2 as Error).message); setBusy(false); }
         reload();
       }}>
         <label className="flex flex-col gap-1 text-sm text-muted">Class
           <select value={classId} onChange={(e) => setClassId(e.target.value)} className="rounded-xl border border-line bg-ink/70 px-3 py-2.5 text-white">
-            {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            {classes.map((c) => <option key={c.id} value={c.id}>{c.name}{c.mine ? '' : ` (${c.owner_name ?? 'other teacher'})`}</option>)}
           </select>
         </label>
+        <div className="grid grid-cols-2 gap-2 text-sm">
+          {(['practice', 'official'] as const).map((k) => (
+            <button type="button" key={k} onClick={() => setKind(k)}
+              className={`rounded-xl border p-3 text-left ${kind === k ? 'border-brand bg-brand/15' : 'border-line'}`}>
+              <div className="font-semibold">{k === 'practice' ? '🧪 Practice' : '🔒 Official'}</div>
+              <div className="text-xs text-muted">{k === 'practice' ? 'Code + name, no sign-in. Scores don’t count.' : 'Students sign in with their school Google account.'}</div>
+            </button>
+          ))}
+        </div>
         <label className="flex flex-col gap-1 text-sm text-muted">Title
           <Input value={title} onChange={(e) => setTitle(e.target.value)} />
         </label>
@@ -190,11 +207,7 @@ function NewSession({ classes, reload }: { classes: Cls[]; reload: () => void })
             <span>Questions in this game: <b className="text-white">{bank ? `${picked.size} of ${bank.length}` : '…'}</b></span>
             <button type="button" className="text-brand-2 hover:underline" onClick={() => setShowPicker(!showPicker)}>{showPicker ? 'Hide list' : 'Choose questions'}</button>
           </div>
-          {bank && bank.length > 0 && <SetLoader items={bank} onLoad={(ids, set) => { setPicked(ids); setPractice(set.kind === 'practice'); }} />}
-          <label className="flex items-center gap-2 text-muted">
-            <input type="checkbox" className="accent-violet-500" checked={practice} onChange={(e) => setPractice(e.target.checked)} />
-            Practice round (students see that scores will be reset)
-          </label>
+          {bank && bank.length > 0 && <SetLoader items={bank} onLoad={(ids, set) => { setPicked(ids); setKind(set.kind === 'practice' ? 'practice' : 'official'); }} />}
           {showPicker && bank && <QuestionPicker items={bank} selected={picked} onChange={setPicked} maxHeight="45vh" />}
           <p className="text-xs text-muted">Only the chosen questions appear on your control screen and count toward team totals. You can change this later in the game&apos;s Questions tab.</p>
         </div>

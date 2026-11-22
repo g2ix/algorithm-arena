@@ -14,13 +14,13 @@ type Sub = { id: string; team_id: string; answer_raw: string[] | null; wager: nu
 type Pow = { id: string; team_id: string; team: string; type: string; status: string; item_id: string | null; hint: LifelineHint | null };
 type Ev = { id: string; team_id: string; item_id: string | null; tag: string; points: number; reason: string; created_at: string };
 type Admin = {
-  session: { id: string; code: string; title: string; status: string; class_name: string; team_mode: string; max_team_size: number; practice: boolean };
+  session: { id: string; code: string; title: string; status: string; class_name: string; team_mode: string; max_team_size: number; practice: boolean; require_signin: boolean };
   state: StateView & { currentItemId: string | null; openedAt: string | null };
   current: { id: string; round_id: string; label: string; prompt: string; answer_text: string; explanation: string | null; time_limit_s: number; points: { wager?: boolean }; answer_key: { type: string } } | null;
   items: Item[];
   scoredItemIds: string[];
   teams: TeamScore[];
-  members: { id: string; team_id: string; display_name: string }[];
+  members: { id: string; team_id: string; display_name: string; email: string | null }[];
   submissions: Sub[];
   powerups: Pow[];
   plays: PowerupPlay[];
@@ -63,6 +63,7 @@ function SessionAdmin() {
             {data.session.title}
             <Badge color={data.session.status === 'live' ? '#22c55e' : data.session.status === 'ended' ? '#94a3b8' : '#22d3ee'}>{data.session.status}</Badge>
             {data.session.practice && <Badge color="#fbbf24">🧪 practice</Badge>}
+            {data.session.require_signin && <Badge color="#a78bfa">🔒 official · sign-in</Badge>}
           </h1>
           <div className="text-sm text-muted">Join code <span className="font-mono text-lg font-bold text-brand-2">{data.session.code}</span></div>
         </div>
@@ -547,7 +548,7 @@ function Teams({ data, call, base }: { data: Admin; call: Call; base: string }) 
             <ul className="flex flex-col gap-1 text-sm">
               {data.members.filter((m) => m.team_id === t.id).map((m) => (
                 <li key={m.id} className="flex items-center justify-between gap-2">
-                  <span>{m.display_name}</span>
+                  <span title={m.email ?? undefined}>{m.display_name}{m.email && <span className="ml-1 text-xs text-muted">{m.email.split('@')[0]}</span>}</span>
                   <select className="rounded-lg border border-line bg-ink px-2 py-1 text-xs text-muted" value={t.id}
                     onChange={(e) => {
                       const v = e.target.value;
@@ -575,6 +576,10 @@ function Teams({ data, call, base }: { data: Admin; call: Call; base: string }) 
         <Card>
           <h3 className="mb-2 font-bold">Joining settings</h3>
           <div className="flex flex-col gap-2 text-sm">
+            <label className="flex items-center justify-between gap-2">
+              <span>Official: players sign in with Google<span className="block text-xs text-muted">Players who already joined stay in.</span></span>
+              <input type="checkbox" checked={data.session.require_signin} onChange={(e) => call(base, { requireSignin: e.target.checked }, 'PATCH')} />
+            </label>
             <label className="flex items-center justify-between gap-2">Students can create teams
               <input type="checkbox" checked={data.session.team_mode === 'student'} onChange={(e) => call(base, { teamMode: e.target.checked ? 'student' : 'teacher' }, 'PATCH')} />
             </label>

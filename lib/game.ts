@@ -1,3 +1,4 @@
+import type { CurrentUser } from './access';
 import { HttpError, newDeviceToken } from './auth';
 import { q, tx, type Query } from './db';
 import { suggestHint } from './hints';
@@ -52,6 +53,7 @@ async function bump(db: Query, sessionId: string) {
 export interface SessionRow {
   id: string; class_id: string; code: string; title: string; status: string;
   team_mode: 'teacher' | 'student'; max_team_size: number; created_at: string; class_name?: string; practice: boolean;
+  require_signin: boolean;
 }
 
 async function sessionByCode(code: string): Promise<SessionRow> {
@@ -195,7 +197,7 @@ export async function lobbyInfo(code: string) {
     `select t.id, t.name, t.color, count(m.id)::int as n from teams t left join members m on m.team_id = t.id
       where t.session_id = $1 group by t.id order by t.created_at`, [s.id]);
   return {
-    session: { id: s.id, code: s.code, title: s.title, className: s.class_name, teamMode: s.team_mode, maxTeamSize: s.max_team_size, status: s.status },
+    session: { id: s.id, code: s.code, title: s.title, className: s.class_name, teamMode: s.team_mode, maxTeamSize: s.max_team_size, status: s.status, signin: s.require_signin },
     teams,
   };
 }
@@ -255,12 +257,35 @@ function recentPlays(sessionId: string) {
 
 // ---------------------------------------------------------------- students
 
-export async function join(input: { code: string; name: string; teamId?: string; newTeam?: string }) {
+/** Who may play an official game: active student accounts (and the admin, for testing). */
+function officialPlayer(user: CurrentUser | null) {
+  if (!user || !user.id) throw new HttpError(401, 'This is an official game. Sign in with your school Google account first.');
+  if (user.status === 'pending') throw new HttpError(403, 'Your account is waiting for approval by the admin.');
+  if (user.status !== 'active') throw new HttpError(403, 'Your account is switched off. Ask your teacher.');
+  if (user.role === 'faculty') throw new HttpError(403, 'Teacher accounts can’t join as players. Sign in with a student account.');
+  if (user.role !== 'student' && user.role !== 'admin') throw new HttpError(403, 'Your account is waiting for approval by the admin.');
+  return { id: user.id, name: user.name };
+}
+
+export async function join(input: { code: string; name: string; teamId?: string; newTeam?: string }, user: CurrentUser | null = null) {
   const s = await sessionByCode(input.code);
   if (s.status === 'ended') throw new HttpError(400, 'This game has ended.');
-  const name = clean(input.name, 24);
+  const player = s.require_signin ? officialPlayer(user) : null;
+  const name = clean(player ? player.name : input.name, 24);
   if (!name) throw new HttpError(400, 'Please type your name.');
   return tx(async (db) => {
+    if (player) {
+      // Already in this game (e.g. a new phone): move them onto this device and keep their team.
+      const [had] = await db<{ id: string; team: string }>(
+        `select m.id, t.name as team from members m join teams t on t.id = m.team_id where m.session_id = $1 and m.user_id = $2 for update of m`,
+        [s.id, player.id]);
+      if (had) {
+        const token = newDeviceToken();
+        await db(`update members set device_token = $1 where id = $2`, [token, had.id]);
+        await bump(db, s.id);
+        return { token, code: s.code, rejoined: had.team };
+      }
+    }
     let teamId = input.teamId ?? null;
     if (!teamId) {
       if (s.team_mode !== 'student') throw new HttpError(400, 'Pick your team from the list.');
@@ -279,9 +304,10 @@ export async function join(input: { code: string; name: string; teamId?: string;
     const [{ n }] = await db<{ n: number }>(`select count(*)::int as n from members where team_id = $1`, [teamId]);
     if (n >= s.max_team_size) throw new HttpError(400, `That team is full (${s.max_team_size} members).`);
     const token = newDeviceToken();
-    await db(`insert into members (session_id, team_id, display_name, device_token) values ($1,$2,$3,$4)`, [s.id, teamId, name, token]);
+    await db(`insert into members (session_id, team_id, display_name, device_token, user_id) values ($1,$2,$3,$4,$5)`,
+      [s.id, teamId, name, token, player?.id ?? null]);
     await bump(db, s.id);
-    return { token, code: s.code };
+    return { token, code: s.code, rejoined: null as string | null };
   });
 }
 
@@ -451,15 +477,20 @@ async function highRollers(sessionId: string, itemId: string) {
 
 // ---------------------------------------------------------------- teacher: classes & sessions
 
-export async function listClasses() {
-  return q(`select c.*, (select count(*)::int from sessions s where s.class_id = c.id) as sessions
-              from classes c order by c.created_at`);
+/** A teacher's own classes; the admin sees everyone's, with the owner's name. */
+export async function listClasses(u: CurrentUser) {
+  return q(`select c.*, (select count(*)::int from sessions s where s.class_id = c.id) as sessions,
+                   o.name as owner_name, o.email as owner_email, (c.owner_id is not distinct from $2::uuid) as mine
+              from classes c left join users o on o.id = c.owner_id
+             where $1 or c.owner_id = $2::uuid
+             order by (c.owner_id is not distinct from $2::uuid) desc, o.name nulls first, c.created_at`,
+    [u.role === 'admin', u.id]);
 }
 
-export async function createClass(name: unknown, schoolYear: unknown) {
+export async function createClass(name: unknown, schoolYear: unknown, ownerId: string | null) {
   const n = clean(name, 60);
   if (!n) throw new HttpError(400, 'Class name is required.');
-  const [c] = await q(`insert into classes (name, school_year) values ($1,$2) returning *`, [n, clean(schoolYear, 20) || null]);
+  const [c] = await q(`insert into classes (name, school_year, owner_id) values ($1,$2,$3) returning *`, [n, clean(schoolYear, 20) || null, ownerId]);
   return c;
 }
 
@@ -473,14 +504,19 @@ export async function deleteClass(id: string) {
   await q(`delete from classes where id=$1`, [id]);
 }
 
-export async function listSessions(classId?: string) {
+export async function listSessions(u: CurrentUser, classId?: string) {
   return q(
     `select s.*, c.name as class_name, (select count(*)::int from teams t where t.session_id = s.id) as teams
        from sessions s join classes c on c.id = s.class_id
-      where ($1::uuid is null or s.class_id = $1) order by s.created_at desc`, [classId ?? null]);
+      where ($1::uuid is null or s.class_id = $1) and ($2 or c.owner_id = $3::uuid) order by s.created_at desc`,
+    [classId ?? null, u.role === 'admin', u.id]);
 }
 
-export async function createSession(input: { classId: string; title?: string; teamMode?: string; maxTeamSize?: number; teams?: string[]; itemIds?: unknown; practice?: boolean }) {
+/**
+ * Practice games: anyone with the code joins with a typed name, and the board says scores don't count.
+ * Official games: players sign in with an approved student account. `official` overrides `practice`.
+ */
+export async function createSession(input: { classId: string; title?: string; teamMode?: string; maxTeamSize?: number; teams?: string[]; itemIds?: unknown; practice?: boolean; official?: boolean }) {
   return tx(async (db) => {
     const [c] = await db(`select id from classes where id=$1`, [input.classId]);
     if (!c) throw new HttpError(400, 'Pick a class.');
@@ -489,8 +525,8 @@ export async function createSession(input: { classId: string; title?: string; te
     const mode = input.teamMode === 'student' ? 'student' : 'teacher';
     const size = Math.min(10, Math.max(1, Math.round(Number(input.maxTeamSize) || 4)));
     const [s] = await db<{ id: string }>(
-      `insert into sessions (class_id, code, title, team_mode, max_team_size, practice) values ($1,$2,$3,$4,$5,$6) returning id`,
-      [input.classId, code, clean(input.title, 60) || 'Algorithm Arena', mode, size, !!input.practice]);
+      `insert into sessions (class_id, code, title, team_mode, max_team_size, practice, require_signin) values ($1,$2,$3,$4,$5,$6,$7) returning id`,
+      [input.classId, code, clean(input.title, 60) || 'Algorithm Arena', mode, size, input.official ? false : !!input.practice, !!input.official]);
     await db(`insert into game_state (session_id) values ($1)`, [s.id]);
     await setSessionItems(db, s.id, input.itemIds);
     const names = (input.teams ?? []).map((t) => clean(t, 24)).filter(Boolean);
@@ -525,8 +561,9 @@ export async function setGameItems(sessionId: string, itemIds: unknown) {
   });
 }
 
-export async function updateSession(id: string, patch: { status?: string; title?: string; teamMode?: string; maxTeamSize?: number; itemIds?: unknown; practice?: unknown }) {
+export async function updateSession(id: string, patch: { status?: string; title?: string; teamMode?: string; maxTeamSize?: number; itemIds?: unknown; practice?: unknown; requireSignin?: unknown }) {
   if (patch.itemIds !== undefined) await setGameItems(id, patch.itemIds);
+  if (typeof patch.requireSignin === 'boolean') await q(`update sessions set require_signin=$1 where id=$2`, [patch.requireSignin, id]);
   if (typeof patch.practice === 'boolean') await q(`update sessions set practice=$1 where id=$2`, [patch.practice, id]);
   if (patch.status && ['lobby', 'live', 'ended'].includes(patch.status)) await q(`update sessions set status=$1 where id=$2`, [patch.status, id]);
   if (patch.title) await q(`update sessions set title=$1 where id=$2`, [clean(patch.title, 60), id]);
@@ -582,7 +619,8 @@ export async function adminSessionView(id: string) {
        from items i order by i.sort`, [id]);
   const it = items.find((i) => i.id === g?.current_item_id) ?? null;
   const teams = await teamScores(id);
-  const members = await q(`select id, team_id, display_name, joined_at from members where session_id=$1 order by joined_at`, [id]);
+  const members = await q(`select m.id, m.team_id, m.display_name, m.joined_at, u.email from members m left join users u on u.id = m.user_id
+                              where m.session_id=$1 order by m.joined_at`, [id]);
   const subs = it
     ? await q(`select s.id, s.team_id, s.answer_raw, s.wager, s.is_correct, s.override, s.rank, s.submitted_at, m.display_name as member
                  from submissions s left join members m on m.id = s.member_id
@@ -891,9 +929,12 @@ export async function sessionCsv(sessionId: string) {
   const s = await sessionById(sessionId);
   const teams = await teamScores(sessionId);
   const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows = [['Class', 'Session', 'Code', 'Rank', 'Team', 'Members', 'R1', 'R2', 'R3', 'R4', 'R5', 'Other', 'Total']];
+  const accounts = await q<{ team_id: string; email: string }>(
+    `select m.team_id, u.email from members m join users u on u.id = m.user_id where m.session_id = $1 order by m.joined_at`, [sessionId]);
+  const rows = [['Class', 'Session', 'Code', 'Rank', 'Team', 'Members', 'Accounts', 'R1', 'R2', 'R3', 'R4', 'R5', 'Other', 'Total']];
   for (const t of teams) {
     rows.push([s.class_name ?? '', s.title, s.code, String(t.rank), t.name, t.members.join('; '),
+      accounts.filter((a) => a.team_id === t.id).map((a) => a.email).join('; '),
       ...['R1', 'R2', 'R3', 'R4', 'R5', 'Other'].map((k) => String(t.byRound[k] ?? 0)), String(t.total)]);
   }
   return { filename: `arena-${s.code}.csv`, csv: rows.map((r) => r.map(esc).join(',')).join('\n') };

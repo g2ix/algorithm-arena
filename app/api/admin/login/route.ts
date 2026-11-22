@@ -1,4 +1,4 @@
-import { handle, setAdminCookie, clearAdminCookie, passwordMatches, HttpError } from '@/lib/auth';
+import { handle, setAdminCookie, signOut, passwordMatches, HttpError } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,5 +14,5 @@ export async function POST(req: Request) {
 }
 
 export async function DELETE() {
-  return handle(async () => { await clearAdminCookie(); return { ok: true }; });
+  return handle(async () => { await signOut(); return { ok: true }; });
 }

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/client';
-import { AdminShell } from '@/components/AdminShell';
+import { AdminShell, useMe } from '@/components/AdminShell';
 import { Badge, Button, Card, ErrorNote, Input, ROUND_META, Spinner } from '@/components/ui';
 
 type Item = {
@@ -19,6 +19,7 @@ export default function ItemsPage() {
 }
 
 function Items() {
+  const canEdit = useMe()?.user?.role === 'admin';
   const [items, setItems] = useState<Item[] | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const load = () => api<Item[]>('/api/admin/items').then(setItems);
@@ -28,7 +29,11 @@ function Items() {
     <div className="flex flex-col gap-4">
       <div>
         <h1 className="text-3xl font-black">Question bank</h1>
-        <p className="text-muted">These are the items from the activity doc. Edit wording, answer keys, points or timers here. Changes apply to all classes.</p>
+        <p className="text-muted">
+          {canEdit
+            ? 'These are the items from the activity doc. Edit wording, answer keys, points or timers here. Changes apply to every teacher’s classes.'
+            : 'These questions are shared by all teachers. You can use any of them in your games; only the admin can edit them.'}
+        </p>
       </div>
       {items.map((it) => (
         <Card key={it.id} className="p-4">
@@ -38,9 +43,20 @@ function Items() {
             {!it.active && <Badge>hidden</Badge>}
             <span className="text-muted">{open === it.id ? '▲' : '▼'}</span>
           </button>
-          {open === it.id && <Editor item={it} onSaved={() => { void load(); }} />}
+          {open === it.id && (canEdit ? <Editor item={it} onSaved={() => { void load(); }} /> : <ReadOnly item={it} />)}
         </Card>
       ))}
+    </div>
+  );
+}
+
+function ReadOnly({ item }: { item: Item }) {
+  return (
+    <div className="mt-4 grid gap-2 text-sm">
+      <p className="whitespace-pre-wrap">{item.prompt}</p>
+      {item.answer_text && <p><span className="text-muted">Answer: </span>{item.answer_text}</p>}
+      {item.explanation && <p className="text-muted">{item.explanation}</p>}
+      <p className="text-xs text-muted">Time limit {item.time_limit_s} s · points {JSON.stringify(item.points)}</p>
     </div>
   );
 }

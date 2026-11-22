@@ -140,6 +140,28 @@ begin
 end $$;
 alter table session_items enable row level security;
 
+-- Accounts (Google sign-in). role: admin | faculty | student (null while waiting for approval).
+-- status: active | pending | disabled.
+create table if not exists users (
+  id uuid primary key default gen_random_uuid(),
+  email text not null unique,
+  google_sub text unique,
+  name text,
+  picture text,
+  role text,
+  status text not null default 'pending',
+  created_at timestamptz not null default clock_timestamp(),
+  last_login_at timestamptz
+);
+-- Each class belongs to the teacher who made it (null = made with the old teacher password; admins see it).
+alter table classes add column if not exists owner_id uuid references users(id) on delete set null;
+create index if not exists classes_owner_idx on classes(owner_id);
+-- Official games: players must sign in with an approved student account.
+alter table sessions add column if not exists require_signin boolean not null default false;
+-- The signed-in account behind a player, in games that require sign-in.
+alter table members add column if not exists user_id uuid references users(id) on delete set null;
+create unique index if not exists members_session_user_idx on members(session_id, user_id) where user_id is not null;
+
 -- Supabase exposes tables to browsers through its REST API. Row level
 -- security with no policy blocks all of that, so answer keys stay private.
 -- The app's server connects as the database owner and is not affected.
@@ -154,6 +176,7 @@ alter table game_state enable row level security;
 alter table submissions enable row level security;
 alter table score_events enable row level security;
 alter table powerups enable row level security;
+alter table users enable row level security;
 
 -- Browsers may only read game_state (no secrets in it) so they can listen
 -- for live changes with Supabase Realtime.
