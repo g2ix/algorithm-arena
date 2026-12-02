@@ -11,6 +11,7 @@ A live classroom tournament for **CIS 2101 Trees & Graphs**. Teams join from the
 | Page | Who | What |
 |---|---|---|
 | `/` | Everyone | Enter the game code |
+| `/practice` | Everyone, no sign-in | Solo practice on every active question (except R4) by topic, with each question's own timer, answer checking and a Show answer button. Nothing is recorded |
 | `/join` | Students | Practice games: type a name. Official games: sign in with the school Google account. Then pick or create a team |
 | `/play` | Students | Team answer pad: the question, timer, answer boxes, wager buttons (R3), power-up cards, and the result after reveal |
 | `/team` | Students | Team dashboard: score, rank, points by round, members, score history |

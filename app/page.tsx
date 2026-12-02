@@ -52,6 +52,11 @@ export default function Home() {
               <Button size="lg" type="submit" disabled={!code.trim()}>Join the game</Button>
               <Link href="/play" className="text-center text-sm text-muted hover:text-white">Already joined? Back to my team pad</Link>
             </form>
+            <div className="mt-4 border-t border-line pt-4">
+              <Link href="/practice">
+                <Button variant="outline" className="w-full">🧪 Practice on your own (no code needed)</Button>
+              </Link>
+            </div>
           </Card>
         </section>
 
